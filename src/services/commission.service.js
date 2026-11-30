@@ -165,6 +165,7 @@ function calculateDualCommissionInvoice({
   upfrontFeePaid,
   actualAdvancePaid,
   couponDiscount = 0,
+  isFirstBooking = false,
   customerFeePercent = getCustomerPlatformFeePercent(),
   gatewayFeePercent = getPaymentGatewayFeePercent(),
   partnerCommPercent = getPartnerCommissionPercent(),
@@ -172,24 +173,36 @@ function calculateDualCommissionInvoice({
 }) {
   const total = Math.max(0, parseFloat(totalJobAmount) || 0);
 
+  // First-booking waiver: 0% customer platform fee on the customer's first non-cancelled booking
+  const effectiveCustomerFeePercent = isFirstBooking ? 0 : (parseFloat(customerFeePercent) || 0);
+
   // Option A: Advance Credit is the ACTUAL cash amount paid by customer upfront
   const advancePaid = actualAdvancePaid !== undefined
     ? Math.max(0, parseFloat(actualAdvancePaid) || 0)
     : Math.max(0, parseFloat(upfrontFeePaid !== undefined ? upfrontFeePaid : 99) || 0);
 
-  // Advance credit applied to the final bill, capped at total job amount
-  const upfrontCredit = Math.min(total, advancePaid);
+  // 1. Partner-side commission & guaranteed earnings
+  const partnerCommissionAmount = Math.round(((total * partnerCommPercent) / 100) * 100) / 100;
+  const partnerNetEarnings = Math.max(0, Math.round((total - partnerCommissionAmount) * 100) / 100);
+
+  // Preliminary remaining work to compute margin-safe coupon cap
+  const prelimRemaining = Math.max(0, total - Math.min(total, advancePaid));
+  const prelimCustomerFee = Math.round(((prelimRemaining * effectiveCustomerFeePercent) / 100) * 100) / 100;
+
+  // Rule: Never let couponDiscount exceed customerPlatformFee + partnerCommissionAmount
+  const requestedCoupon = Math.max(0, parseFloat(couponDiscount) || 0);
+  const maxAllowedCoupon = Math.round((prelimCustomerFee + partnerCommissionAmount) * 100) / 100;
+  const effectiveCouponDiscount = Math.min(requestedCoupon, maxAllowedCoupon);
+
+  // Advance credit applied to the final bill (cash advance + margin-safe coupon benefit), capped at total
+  const upfrontCredit = Math.min(total, advancePaid + effectiveCouponDiscount);
   const remainingWork = Math.max(0, Math.round((total - upfrontCredit) * 100) / 100);
 
-  // 1. Customer-side surcharges on remaining work
-  const customerPlatformFee = Math.round(((remainingWork * customerFeePercent) / 100) * 100) / 100;
+  // 2. Customer-side surcharges on remaining work (₹0 on first booking)
+  const customerPlatformFee = Math.round(((remainingWork * effectiveCustomerFeePercent) / 100) * 100) / 100;
   const taxableBase = remainingWork + customerPlatformFee;
   const paymentGatewayFee = Math.round(((taxableBase * gatewayFeePercent) / 100) * 100) / 100;
   const customerFinalPayable = Math.round((remainingWork + customerPlatformFee + paymentGatewayFee) * 100) / 100;
-
-  // 2. Partner-side commission & guaranteed earnings
-  const partnerCommissionAmount = Math.round(((total * partnerCommPercent) / 100) * 100) / 100;
-  const partnerNetEarnings = Math.max(0, Math.round((total - partnerCommissionAmount) * 100) / 100);
 
   // In cashless direct Business UPI QR payments, Shazu One collects all customer funds online.
   // Therefore the platform disburses the technician's full partnerNetEarnings (e.g. ₹475).
@@ -197,17 +210,17 @@ function calculateDualCommissionInvoice({
   const cashCollectedByTech = (paymentMethod === 'cash' || paymentMethod === 'cod') ? remainingWork : 0;
   const partnerDirectRouteTransfer = Math.max(0, Math.round((partnerNetEarnings - cashCollectedByTech) * 100) / 100);
 
-  // 3. Platform total earnings retained
-  // Platform net profit = customerPlatformFee + partnerCommissionAmount
-  const platformTotalRetained = Math.round((customerPlatformFee + partnerCommissionAmount) * 100) / 100;
+  // 3. Platform total earnings retained (always >= 0 due to margin-safe coupon guardrail)
+  const platformTotalRetained = Math.max(0, Math.round((customerPlatformFee + partnerCommissionAmount - effectiveCouponDiscount) * 100) / 100);
 
   return {
     totalJobAmount: total,
     upfrontFeePaid: upfrontCredit,
     actualAdvancePaid: advancePaid,
-    advanceCouponDiscount: parseFloat(couponDiscount) || 0,
+    advanceCouponDiscount: effectiveCouponDiscount,
+    isFirstBooking: Boolean(isFirstBooking),
     remainingWorkAmount: remainingWork,
-    customerFeePercent,
+    customerFeePercent: effectiveCustomerFeePercent,
     customerPlatformFee,
     gatewayFeePercent,
     paymentGatewayFee,

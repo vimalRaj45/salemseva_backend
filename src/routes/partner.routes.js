@@ -1631,7 +1631,8 @@ async function partnerRoutes(fastify, options) {
 
         if (row.payment_tech_payout !== null && row.payment_tech_payout !== undefined && parseFloat(row.payment_tech_payout) > 0) {
           techShare = parseFloat(row.payment_tech_payout);
-          platformCut = parseFloat(row.payment_platform_commission || (totalJob - techShare).toFixed(2));
+          // Show strictly the partner's commission cut (Gross - Tech Payout), not combined customer+partner retained fee
+          platformCut = Math.max(0, parseFloat((totalJob - techShare).toFixed(2)));
         } else if (row.status === 'completed' && quoteSub > 0) {
           const advPaid = parseFloat(row.advance_amount_paid !== null && row.advance_amount_paid !== undefined
             ? row.advance_amount_paid

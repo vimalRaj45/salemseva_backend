@@ -299,27 +299,41 @@ async function couponsRoutes(fastify, options) {
       }
 
       if (coupon.is_first_booking) {
-        const reqPhone = (req.body?.customerPhone || req.body?.phone || '').replace(/[\s\-\(\)\+]/g, '').slice(-10);
-        const reqUserId = req.body?.customerId || req.body?.userId || null;
-        if (reqPhone || reqUserId) {
-          try {
-            const bRes = await query(`
-              SELECT COUNT(*)::int as count FROM bookings
-              WHERE status != 'cancelled'
-                AND (
-                  ($1::text IS NOT NULL AND customer_id = $1)
-                  OR ($2::text <> '' AND RIGHT(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g'), 10) = $2)
-                )
-            `, [reqUserId, reqPhone]);
-            if (bRes.rows.length > 0 && parseInt(bRes.rows[0].count, 10) > 0) {
-              return reply.status(400).send({
-                success: false,
-                valid: false,
-                discountAmount: 0,
-                error: `Coupon "${cleanCode}" is only applicable for new customers on their first booking.`
-              });
-            }
-          } catch (_) {}
+        const reqPhone = String(req.body?.customerPhone || req.body?.phone || req.user?.phone || '').replace(/[\s\-\(\)\+]/g, '').slice(-10);
+        const reqUserId = req.body?.customerId || req.body?.userId || req.user?.id || null;
+        if (!reqPhone && !reqUserId) {
+          return reply.status(400).send({
+            success: false,
+            valid: false,
+            discountAmount: 0,
+            error: `Please sign in with your mobile number to use first-booking coupon "${cleanCode}".`
+          });
+        }
+        try {
+          const bRes = await query(`
+            SELECT COUNT(*)::int as count FROM bookings
+            WHERE status != 'cancelled'
+              AND (
+                ($1::text IS NOT NULL AND customer_id = $1)
+                OR ($2::text <> '' AND RIGHT(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g'), 10) = $2)
+              )
+          `, [reqUserId ? String(reqUserId) : null, reqPhone]);
+          if (bRes.rows.length > 0 && parseInt(bRes.rows[0].count, 10) > 0) {
+            return reply.status(400).send({
+              success: false,
+              valid: false,
+              discountAmount: 0,
+              error: `Coupon "${cleanCode}" is only applicable for new customers on their first booking.`
+            });
+          }
+        } catch (firstCheckErr) {
+          fastify.log.warn('First booking check error: ' + firstCheckErr.message);
+          return reply.status(500).send({
+            success: false,
+            valid: false,
+            discountAmount: 0,
+            error: 'Unable to verify first-booking eligibility right now.'
+          });
         }
       }
 

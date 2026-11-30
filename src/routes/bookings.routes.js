@@ -20,6 +20,26 @@ const { getSalemOpsContact } = require('../services/support_agent.service');
 const { resolveLocalityCoords } = require('../utils/salemLocalities');
 const { processTechnicianReferralOnCompletion } = require('../services/referral.service');
 
+async function isBookingCustomerFirstOrder(booking) {
+  if (!booking || !booking.customer_phone) return false;
+  const cleanPhone = String(booking.customer_phone).replace(/[^0-9]/g, '').slice(-10);
+  if (cleanPhone.length !== 10) return false;
+  try {
+    const prior = await query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM bookings
+       WHERE id != $1
+         AND status != 'cancelled'
+         AND created_at <= COALESCE($2::timestamptz, NOW())
+         AND RIGHT(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g'), 10) = $3`,
+      [booking.id, booking.created_at || null, cleanPhone]
+    );
+    return (parseInt(prior.rows[0]?.cnt, 10) || 0) === 0;
+  } catch {
+    return false;
+  }
+}
+
 async function bookingsRoutes(fastify, options) {
   // Ensure reschedule columns and reschedule logs table exist
   try {
@@ -457,6 +477,24 @@ async function bookingsRoutes(fastify, options) {
       }
       if (!address || !address.trim()) {
         return reply.status(400).send({ success: false, error: 'Service address is required' });
+      }
+
+      if (couponCode && String(couponCode).trim()) {
+        const cleanCode = String(couponCode).trim().toUpperCase();
+        const cleanPhone = String(rawCustomerPhone).replace(/[^0-9]/g, '').slice(-10);
+        const cRes = await query('SELECT is_first_booking FROM coupons WHERE UPPER(code) = $1 LIMIT 1', [cleanCode]);
+        if (cRes.rows[0]?.is_first_booking) {
+          const priorRes = await query(
+            `SELECT COUNT(*)::int AS cnt FROM bookings WHERE status != 'cancelled' AND RIGHT(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g'), 10) = $1`,
+            [cleanPhone]
+          );
+          if ((parseInt(priorRes.rows[0]?.cnt, 10) || 0) > 0) {
+            return reply.status(400).send({
+              success: false,
+              error: `Coupon "${cleanCode}" is only valid on your first booking.`
+            });
+          }
+        }
       }
 
       const insertSql = `
@@ -1293,8 +1331,8 @@ async function bookingsRoutes(fastify, options) {
         sparesByService[sp.service_id].push(sp);
       }
 
-      // Synchronously enrich each booking in-memory with zero sequential DB round-trips
-      const enrichedBookings = res.rows.map((b) => {
+      // Enrich each booking in parallel
+      const enrichedBookings = await Promise.all(res.rows.map(async (b) => {
         const rawPayments = paymentsByBooking[b.id] || [];
         const rawQuoteItems = quotesByBooking[b.id] || [];
         const auditLogs = auditsByBooking[b.id] || [];
@@ -1348,9 +1386,12 @@ async function bookingsRoutes(fastify, options) {
         const approvedLaborQuote = finalQuoteSubtotal > 0 ? finalQuoteSubtotal : part2PaidAmt;
         const advPaidAtBooking = parseFloat(b.advance_amount_paid !== null && b.advance_amount_paid !== undefined ? b.advance_amount_paid : part1PaidAmt);
 
+        const isFirstBooking = await isBookingCustomerFirstOrder(b);
         const dualInv = calculateDualCommissionInvoice({
           totalJobAmount: approvedLaborQuote,
           actualAdvancePaid: advPaidAtBooking,
+          couponDiscount: parseFloat(b.advance_coupon_discount || b.coupon_discount || 0),
+          isFirstBooking,
           customerFeePercent,
           gatewayFeePercent,
           partnerCommPercent,
@@ -1454,7 +1495,7 @@ async function bookingsRoutes(fastify, options) {
             paymentGuarantee: isCancelled ? 'Released & Refunded' : '100% Protected under Shazu One Guarantee'
           }
         };
-      });
+      }));
 
       return {
         success: true,
@@ -1706,9 +1747,12 @@ async function bookingsRoutes(fastify, options) {
           const feeSettings = await getLiveFeeSettings();
           const targetTotal = parseFloat(updatedBooking.quote_subtotal || updatedBooking.final_amount || 300);
           const actualAdvance = parseFloat(updatedBooking.advance_amount_paid ?? (Math.max(0, parseFloat(updatedBooking.visit_fee || 99) - parseFloat(updatedBooking.coupon_discount || 0))));
+          const isFirstBooking = await isBookingCustomerFirstOrder(updatedBooking);
           const inv = calculateDualCommissionInvoice({
             totalJobAmount: targetTotal,
             actualAdvancePaid: actualAdvance,
+            couponDiscount: parseFloat(updatedBooking.advance_coupon_discount || updatedBooking.coupon_discount || 0),
+            isFirstBooking,
             customerFeePercent: feeSettings.customerFeePercent,
             gatewayFeePercent: feeSettings.gatewayFeePercent,
             partnerCommPercent: feeSettings.partnerCommPercent,
@@ -1968,10 +2012,12 @@ async function bookingsRoutes(fastify, options) {
 
       // Compute dynamic dual-commission invoice breakdown from live platform_settings
       const feeSettings = await getLiveFeeSettings();
+      const isFirstBooking = await isBookingCustomerFirstOrder(booking);
       const invoice = calculateDualCommissionInvoice({
         totalJobAmount: subtotal,
         actualAdvancePaid,
         couponDiscount: couponDiscountApplied,
+        isFirstBooking,
         customerFeePercent: feeSettings.customerFeePercent,
         gatewayFeePercent: feeSettings.gatewayFeePercent,
         partnerCommPercent: feeSettings.partnerCommPercent,

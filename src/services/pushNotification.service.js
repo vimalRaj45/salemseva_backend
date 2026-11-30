@@ -282,6 +282,7 @@ class PushNotificationService {
     const targetBookingId = bookingId ? String(bookingId) : null;
     const message = `event: notification\ndata: ${JSON.stringify({
       ...payload,
+      targetRole: targetRole || undefined,
       bookingId: payload.bookingId || targetBookingId || undefined,
       timestamp: Date.now()
     })}\n\n`;
@@ -292,7 +293,7 @@ class PushNotificationService {
       const bookingMatch = targetBookingId && client.bookingId && client.bookingId === targetBookingId;
       const roleMatch = !targetRole || !client.role || client.role === targetRole;
 
-      const shouldDeliver = phoneMatch || (bookingMatch && roleMatch) || (!targetPhone && !targetBookingId && targetRole && client.role === targetRole);
+      const shouldDeliver = (phoneMatch && roleMatch) || (bookingMatch && roleMatch) || (!targetPhone && !targetBookingId && targetRole && client.role === targetRole);
       if (!shouldDeliver) continue;
 
       try {
