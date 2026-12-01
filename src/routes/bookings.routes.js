@@ -549,8 +549,25 @@ async function bookingsRoutes(fastify, options) {
         fastify.log.warn('Admin Telegram notification note: ' + e.message);
       });
 
-      // Dispatch high-priority background push to assigned technician OR all eligible online technicians for this service+location
+      // Dispatch high-priority background push to customer AND assigned/eligible technicians
       if (initialStatus !== 'created') {
+        if (customerPhone) {
+          pushService.sendPushToPhone({
+            phone: customerPhone,
+            role: 'customer',
+            payload: {
+              title: 'Booking Confirmed',
+              body: `Your ${serviceId ? serviceId.toUpperCase() : 'service'} request #${bookingId} is confirmed. Finding a verified technician in ${locality || 'Salem'}.`,
+              tag: `booking-confirmed-${bookingId}`,
+              type: 'booking_confirmed',
+              bookingId,
+              role: 'customer',
+              url: `/track?bookingId=${bookingId}`
+            },
+            options: { urgency: 'high', TTL: 3600 }
+          }).catch(e => console.warn('New booking customer push note:', e.message));
+        }
+
         if (assignedTechId) {
           try {
             const tRes = await query('SELECT phone, full_name FROM technicians WHERE id = $1', [assignedTechId]);
@@ -2262,6 +2279,41 @@ async function bookingsRoutes(fastify, options) {
         })
       ]);
 
+      // Push notifications for cancellation (Customer + assigned Technician)
+      if (booking.customer_phone) {
+        pushService.sendPushToPhone({
+          phone: booking.customer_phone,
+          role: 'customer',
+          payload: {
+            title: 'Booking Cancelled',
+            body: isWalletChoice
+              ? `Booking #${booking.id} cancelled. ₹${refundAmount.toFixed(2)} credited to your wallet.`
+              : `Booking #${booking.id} cancelled. Refund of ₹${refundAmount.toFixed(2)} initiated.`,
+            tag: `booking-cancelled-${booking.id}`,
+            type: 'booking_cancelled',
+            bookingId: booking.id,
+            url: `/track?bookingId=${booking.id}`
+          },
+          options: { urgency: 'high', TTL: 3600 }
+        }).catch(() => {});
+      }
+
+      if (booking.technician_id) {
+        pushService.sendPushToBookingParty({
+          bookingId: booking.id,
+          targetRole: 'technician',
+          payload: {
+            title: 'Booking Cancelled',
+            body: `Booking #${booking.id} was cancelled. You are now free for new jobs.`,
+            tag: `booking-cancelled-tech-${booking.id}`,
+            type: 'booking_cancelled',
+            bookingId: booking.id,
+            url: '/partner'
+          },
+          options: { urgency: 'high', TTL: 3600 }
+        }).catch(() => {});
+      }
+
       return {
         success: true,
         message: isWalletChoice
@@ -2382,9 +2434,15 @@ async function bookingsRoutes(fastify, options) {
         await pushService.sendPushToBookingParty({
           bookingId: booking.id,
           targetRole: 'technician',
-          title: 'Inspection Completed',
-          body: `Doorstep inspection completed on #${booking.id}. You are now free for the next job.`,
-          data: { type: 'inspection_only_completed', bookingId: booking.id }
+          payload: {
+            title: 'Inspection Completed',
+            body: `Doorstep inspection completed on #${booking.id}. You are now free for the next job.`,
+            tag: `inspection-done-${booking.id}`,
+            type: 'inspection_only_completed',
+            bookingId: booking.id,
+            url: '/partner'
+          },
+          options: { urgency: 'high', TTL: 3600 }
         });
       } catch (pushErr) {
         fastify.log.warn('Technician push failed for stop-after-inspection ' + booking.id + ': ' + pushErr.message);

@@ -205,13 +205,11 @@ describe('Unit Test: First-Job Referral Incentive Payout & Idempotency', () => {
         const t = state.techs[params[0]];
         return { rows: t ? [t] : [] };
       }
-      if (sql.includes('UPDATE technicians') && sql.includes('SET referral_incentive_paid = TRUE')) {
-        const t = state.techs[params[0]];
-        if (t && t.jobs_completed_count >= 1 && t.referred_by_tech_id && !t.referral_incentive_paid) {
-          t.referral_incentive_paid = true;
-          return { rows: [{ id: t.id }] };
-        }
-        return { rows: [] };
+      if (sql.includes('SELECT id') && sql.includes('FROM technician_payouts')) {
+        const match = state.payouts.find(
+          p => p.technicianId === params[0] && String(p.description || '').includes(`[referee:tech-referee]`)
+        );
+        return { rows: match ? [{ id: 'payout-1' }] : [] };
       }
       if (sql.includes('INSERT INTO technician_payouts')) {
         state.payouts.push({
@@ -219,8 +217,9 @@ describe('Unit Test: First-Job Referral Incentive Payout & Idempotency', () => {
           technicianId: params[1],
           amount: params[2],
           upi: params[3],
-          utr: params[4],
-          description: params[5]
+          status: 'PENDING_DISBURSAL',
+          utr: null,
+          description: params[4]
         });
         return { rows: [] };
       }
@@ -233,20 +232,23 @@ describe('Unit Test: First-Job Referral Incentive Payout & Idempotency', () => {
     assert.equal(beforeJob.reason, 'first_job_not_completed');
     assert.equal(state.payouts.length, 0);
 
-    // 2. First job completed -> Referrer receives 100 incentive payout
+    // 2. First job completed -> Referrer payout queued as PENDING_DISBURSAL (manual admin disbursal)
     state.completedBookings = 1;
     const onFirstJob = await processTechnicianReferralOnCompletion(queryFn, 'tech-referee');
     assert.equal(onFirstJob.rewarded, true);
+    assert.equal(onFirstJob.status, 'PENDING_DISBURSAL');
     assert.equal(onFirstJob.incentiveAmount, 100);
     assert.equal(onFirstJob.referrerId, 'tech-referrer');
+    assert.equal(onFirstJob.utr, null);
     assert.equal(state.payouts.length, 1);
-    assert.equal(state.techs['tech-referee'].referral_incentive_paid, true);
+    assert.equal(state.payouts[0].status, 'PENDING_DISBURSAL');
+    assert.equal(state.techs['tech-referee'].referral_incentive_paid, false);
 
     // 3. Second job completed / duplicate callback -> Idempotent (no duplicate payout)
     state.completedBookings = 2;
     const onSecondJob = await processTechnicianReferralOnCompletion(queryFn, 'tech-referee');
     assert.equal(onSecondJob.rewarded, false);
-    assert.equal(onSecondJob.reason, 'already_paid');
+    assert.equal(onSecondJob.reason, 'already_queued');
     assert.equal(state.payouts.length, 1);
   });
 });

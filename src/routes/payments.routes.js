@@ -446,11 +446,29 @@ async function paymentsRoutes(fastify, options) {
             WHERE id = $2 AND status IN ('created', 'accepted', 'matching', 'quote_presented')
           `, [nextStatus, bookingId, parsedAmount]);
 
+          const pushService = require('../services/pushNotification.service');
           if (nextStatus === 'matching') {
-            const pushService = require('../services/pushNotification.service');
             pushService.notifyEligibleTechniciansForJob(currentB).catch((e) => {
               fastify.log.warn('Eligible tech pool push note: ' + e.message);
             });
+          }
+          if (currentB.customer_phone) {
+            pushService.sendPushToPhone({
+              phone: currentB.customer_phone,
+              role: 'customer',
+              payload: {
+                title: isQuoteApproval ? 'Final Payment Confirmed' : 'Booking Confirmed',
+                body: isQuoteApproval
+                  ? `Payment of ₹${parsedAmount.toFixed(0)} confirmed for booking #${bookingId}.`
+                  : `Advance payment of ₹${parsedAmount.toFixed(0)} received for #${bookingId}. Finding a verified technician now.`,
+                tag: `payment-confirmed-${bookingId}`,
+                type: isQuoteApproval ? 'quote_payment_confirmed' : 'booking_confirmed',
+                bookingId,
+                role: 'customer',
+                url: `/track?bookingId=${bookingId}`
+              },
+              options: { urgency: 'high', TTL: 3600 }
+            }).catch((e) => fastify.log.warn('Customer payment push note: ' + e.message));
           }
 
           const quoteSub = parseFloat(currentB.quote_subtotal) || parsedAmount;

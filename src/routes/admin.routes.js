@@ -16,7 +16,18 @@ async function adminRoutes(fastify, options) {
       const [bookingsCount, onlineTechs, paymentsSum, reviewsCount, recentBookings, techsList] = await Promise.all([
         query(`SELECT status, count(*) as count FROM bookings GROUP BY status`),
         query(`SELECT count(*) as count FROM technicians WHERE is_online = TRUE`),
-        query(`SELECT COALESCE(SUM(amount_total), 0) as total_revenue, COALESCE(SUM(tech_payout_amount), 0) as total_payouts, COALESCE(SUM(platform_commission), 0) as total_commission FROM payments WHERE status != 'failed'`),
+        query(`
+          SELECT
+            COALESCE(SUM(p.amount_total), 0) as total_revenue,
+            COALESCE(SUM(p.tech_payout_amount), 0) as total_payouts,
+            COALESCE(SUM(p.platform_commission), 0) as total_commission
+          FROM payments p
+          LEFT JOIN bookings b ON p.booking_id = b.id
+          WHERE p.status::text NOT IN ('failed', 'refunded')
+            AND COALESCE(p.payment_method, '') != 'WALLET_CREDIT'
+            AND COALESCE(b.refund_status, '') != 'REFUNDED_TO_WALLET'
+            AND COALESCE(b.refund_method, '') != 'wallet'
+        `),
         query(`SELECT count(*) as count FROM reviews WHERE is_below_3_star = TRUE`),
         query(`
           SELECT 
@@ -457,8 +468,8 @@ async function adminRoutes(fastify, options) {
           FROM bookings b
           LEFT JOIN LATERAL (
             SELECT 
-              COALESCE(SUM(tech_payout_amount) FILTER (WHERE status != 'failed'), 0) as tech_payout_amount,
-              COALESCE(SUM(amount_total) FILTER (WHERE status != 'failed'), 0) as payment_amount_total,
+              COALESCE(SUM(tech_payout_amount) FILTER (WHERE status::text NOT IN ('failed', 'refunded') AND COALESCE(payment_method, '') != 'WALLET_CREDIT'), 0) as tech_payout_amount,
+              COALESCE(SUM(amount_total) FILTER (WHERE status::text NOT IN ('failed', 'refunded') AND COALESCE(payment_method, '') != 'WALLET_CREDIT'), 0) as payment_amount_total,
               MAX(status::text) as payment_status,
               MAX(payout_utr) as payout_utr
             FROM payments 
@@ -490,8 +501,8 @@ async function adminRoutes(fastify, options) {
           FROM bookings b
           LEFT JOIN LATERAL (
             SELECT 
-              COALESCE(SUM(tech_payout_amount) FILTER (WHERE status != 'failed'), 0) as tech_payout_amount,
-              COALESCE(SUM(amount_total) FILTER (WHERE status != 'failed'), 0) as payment_amount_total
+              COALESCE(SUM(tech_payout_amount) FILTER (WHERE status::text NOT IN ('failed', 'refunded') AND COALESCE(payment_method, '') != 'WALLET_CREDIT'), 0) as tech_payout_amount,
+              COALESCE(SUM(amount_total) FILTER (WHERE status::text NOT IN ('failed', 'refunded') AND COALESCE(payment_method, '') != 'WALLET_CREDIT'), 0) as payment_amount_total
             FROM payments 
             WHERE booking_id = b.id
           ) p ON true
@@ -757,13 +768,24 @@ async function adminRoutes(fastify, options) {
           : Math.max(0, parseFloat(r.visit_fee || 99) - parseFloat(r.coupon_discount || 0)));
 
         if (isCancelled) {
-          if (verifiedInflow > 0) {
+          const isWalletRefund = r.refund_status === 'REFUNDED_TO_WALLET' || r.refund_method === 'wallet';
+          if (isWalletRefund) {
+            // Customer wallet refund belongs to the customer — exclude from platform gross & revenue totals
+            const calculatedRefund = r.refund_amount != null ? parseFloat(r.refund_amount) : verifiedInflow;
+            refund = parseFloat(calculatedRefund.toFixed(2));
+            gross = 0.00;
+            platformCut = 0.00;
+            techPayout = 0.00;
+          } else if (verifiedInflow > 0) {
             // Money was actually received in platform bank account before cancellation
             const calculatedRefund = r.refund_amount != null ? parseFloat(r.refund_amount) : Math.max(0, verifiedInflow - parseFloat(r.refund_platform_fee || 0));
             refund = parseFloat(calculatedRefund.toFixed(2));
             platformCut = parseFloat((r.refund_platform_fee != null ? parseFloat(r.refund_platform_fee) : Math.max(0, verifiedInflow - refund)).toFixed(2));
             if (r.technician_name && !r.technician_name.includes('Pre-Dispatch')) {
               techPayout = parseFloat(Math.max(0, verifiedInflow - refund - platformCut).toFixed(2));
+            }
+            if (r.refund_status === 'REFUNDED') {
+              gross = 0.00;
             }
           } else {
             // Cancelled when payment was never received/verified -> ₹0 revenue, ₹0 refund due
@@ -803,7 +825,7 @@ async function adminRoutes(fastify, options) {
           } else if (verifiedInflow <= 0 && pendingInflow > 0) {
             txStatus = 'UNVERIFIED';
           } else {
-            txStatus = (r.refund_status === 'REFUNDED' || r.payout_utr) ? 'REFUNDED' : 'REFUND_PENDING';
+            txStatus = (r.refund_status === 'REFUNDED' || r.refund_status === 'REFUNDED_TO_WALLET' || r.refund_method === 'wallet' || r.payout_utr) ? 'REFUNDED' : 'REFUND_PENDING';
           }
         } else if (isCompleted) {
           txStatus = r.payout_utr ? 'SETTLED' : 'escrow_held';
@@ -1321,6 +1343,43 @@ async function adminRoutes(fastify, options) {
         SET referral_incentive_paid = TRUE
         WHERE id = $1::uuid
       `, [refereeTechId]);
+
+      const payoutUpdateRes = await query(`
+        UPDATE technician_payouts
+        SET utr_ref = $1,
+            status = 'DISBURSED_100%'
+        WHERE technician_id = $2
+          AND status IN ('PENDING_DISBURSAL', 'PENDING_APPROVAL')
+          AND description LIKE $3
+        RETURNING id
+      `, [cleanUtr, tech.referred_by_tech_id, `%[referee:${refereeTechId}]%`]);
+
+      if (!payoutUpdateRes.rows || payoutUpdateRes.rows.length === 0) {
+        await query(`
+          INSERT INTO technician_payouts (technician_phone, technician_id, amount, upi_id, status, utr_ref, description, created_at)
+          VALUES ($1, $2, $3, $4, 'DISBURSED_100%', $5, $6, NOW())
+        `, [
+          tech.referrer_phone || '',
+          tech.referred_by_tech_id,
+          incentiveAmt,
+          tech.referrer_upi || '',
+          cleanUtr,
+          `Partner Referral Incentive: ${tech.full_name} completed first service job! [referee:${refereeTechId}]`
+        ]);
+      }
+
+      if (tech.referrer_phone) {
+        pushService.sendPushToPhone(
+          tech.referrer_phone,
+          'technician',
+          {
+            title: 'Referral Incentive Paid',
+            body: `₹${incentiveAmt.toFixed(0)} referral incentive for ${tech.full_name} has been sent to your UPI (UTR: ${cleanUtr}).`,
+            data: { type: 'REFERRAL_PAYOUT', utr: cleanUtr, refereeId: refereeTechId }
+          },
+          fastify.log
+        ).catch(() => {});
+      }
 
       await query(`
         INSERT INTO audit_logs (event_type, actor_id, actor_type, metadata)

@@ -189,45 +189,42 @@ async function processTechnicianReferralOnCompletion(queryFn, techId, log = cons
     }
     const referrerTech = referrerRes.rows[0];
 
-    const claimRes = await queryFn(
+    const existingPayoutRes = await queryFn(
       `
-        UPDATE technicians
-        SET referral_incentive_paid = TRUE
-        WHERE id = $1
-          AND jobs_completed_count >= 1
-          AND referred_by_tech_id IS NOT NULL
-          AND COALESCE(referral_incentive_paid, FALSE) = FALSE
-        RETURNING id
+        SELECT id
+        FROM technician_payouts
+        WHERE technician_id = $1
+          AND description LIKE $2
+        LIMIT 1
       `,
-      [techId]
+      [referrerTech.id, `%[referee:${currentTech.id}]%`]
     );
 
-    if (!claimRes.rows || claimRes.rows.length === 0) {
-      return { rewarded: false, reason: 'already_claimed' };
+    if (existingPayoutRes.rows && existingPayoutRes.rows.length > 0) {
+      return { rewarded: false, reason: 'already_queued' };
     }
 
-    const refUtr = 'REF-' + Math.floor(100000 + Math.random() * 900000);
     await queryFn(
       `
         INSERT INTO technician_payouts (technician_phone, technician_id, amount, upi_id, status, utr_ref, description, created_at)
-        VALUES ($1, $2, $3, $4, 'DISBURSED_100%', $5, $6, NOW())
+        VALUES ($1, $2, $3, $4, 'PENDING_DISBURSAL', NULL, $5, NOW())
       `,
       [
         referrerTech.phone,
         referrerTech.id,
         incentiveAmount,
         referrerTech.upi_vpa || '',
-        refUtr,
-        `Partner Referral Incentive: ${currentTech.full_name} completed first service job!`
+        `Partner Referral Incentive: ${currentTech.full_name} completed first service job! [referee:${currentTech.id}]`
       ]
     );
 
     return {
       rewarded: true,
+      status: 'PENDING_DISBURSAL',
       incentiveAmount,
       referrerId: referrerTech.id,
       refereeId: currentTech.id,
-      utr: refUtr
+      utr: null
     };
   } catch (err) {
     if (log && typeof log.warn === 'function') {
