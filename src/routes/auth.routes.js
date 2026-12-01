@@ -44,12 +44,17 @@ function getAllowedTurnstileHostnames() {
 }
 
 async function verifyTurnstileToken(req, { expectedAction } = {}) {
+  const token = String(req.body?.['cf-turnstile-response'] || req.body?.turnstileToken || '').trim();
+  const clientPlatform = String(req.headers['x-shazuone-platform'] || '').toLowerCase();
+  if (clientPlatform === 'android-app' && token === 'native-app') {
+    return { ok: true, skippedForNativeApp: true };
+  }
+
   const secret = (process.env.TURNSTILE_SECRET || process.env.CLOUDFLARE_TURNSTILE_SECRET || '').trim();
   if (!secret) {
     return { ok: false, status: 503, error: 'Turnstile verification secret is not configured on server.' };
   }
 
-  const token = String(req.body?.['cf-turnstile-response'] || req.body?.turnstileToken || '').trim();
   if (!token) {
     return { ok: false, status: 400, error: 'Please complete the security verification check.' };
   }
