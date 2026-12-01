@@ -150,7 +150,7 @@ class PushNotificationService {
     let sql = `SELECT token FROM fcm_tokens WHERE (user_phone = $1 OR user_phone LIKE '%' || $1)`;
     const params = [normalizedPhone];
     if (role) {
-      sql += ' AND (user_role = $2 OR user_role IS NULL)';
+      sql += ' AND user_role = $2';
       params.push(role);
     }
 
@@ -396,7 +396,7 @@ class PushNotificationService {
     const params = [normalizedPhone];
 
     if (role) {
-      sql += ' AND (user_role = $2 OR user_role IS NULL)';
+      sql += ' AND user_role = $2';
       params.push(role);
     }
 
@@ -448,7 +448,7 @@ class PushNotificationService {
       if (!results || results.length === 0) {
         await this.ensureFcmTable();
         const fcmFallback = await query(
-          'SELECT token FROM fcm_tokens WHERE booking_id = $1 AND (user_role = $2 OR user_role IS NULL)',
+          'SELECT token FROM fcm_tokens WHERE booking_id = $1 AND user_role = $2',
           [String(bookingId), targetRole]
         );
         const fcmRes = await this._sendFcmToTokens(
@@ -457,7 +457,7 @@ class PushNotificationService {
         ).catch(() => []);
 
         const fallbackRes = await query(
-          'SELECT * FROM push_subscriptions WHERE booking_id = $1 AND (user_role = $2 OR user_role IS NULL)',
+          'SELECT * FROM push_subscriptions WHERE booking_id = $1 AND user_role = $2',
           [bookingId, targetRole]
         );
         let webRes = [];
@@ -505,13 +505,12 @@ class PushNotificationService {
 
     try {
       const res = await query(
-        `SELECT id, phone, full_name, trade, secondary_trades, locality, assigned_localities
+        `SELECT id, phone, full_name, primary_trade, secondary_trades, assigned_localities
          FROM technicians
-         WHERE COALESCE(is_approved, TRUE) = TRUE
-           AND COALESCE(is_blocked, FALSE) = FALSE
+         WHERE COALESCE(is_blocked, FALSE) = FALSE
            AND COALESCE(is_online, FALSE) = TRUE
            AND (
-             LOWER(COALESCE(trade, '')) = $1
+             LOWER(COALESCE(primary_trade, '')) = $1
              OR $1 = ANY(
                SELECT LOWER(TRIM(x)) FROM unnest(COALESCE(secondary_trades, ARRAY[]::text[])) AS x
              )
@@ -522,17 +521,13 @@ class PushNotificationService {
       const allEligible = res.rows || [];
       if (allEligible.length === 0) return [];
 
-      // Prefer technicians whose locality or assigned_localities match booking.locality; fallback to all in trade
+      // Prefer technicians whose assigned_localities match booking.locality; fallback to all in trade
       const locationMatches = locality
         ? allEligible.filter((t) => {
-            const techLoc = String(t.locality || '').toLowerCase();
             const assigned = Array.isArray(t.assigned_localities)
               ? t.assigned_localities.map((l) => String(l || '').toLowerCase())
               : [];
-            return (
-              (techLoc && (techLoc.includes(locality) || locality.includes(techLoc))) ||
-              assigned.some((l) => l && (l.includes(locality) || locality.includes(l)))
-            );
+            return assigned.some((l) => l && (l.includes(locality) || locality.includes(l)));
           })
         : allEligible;
 

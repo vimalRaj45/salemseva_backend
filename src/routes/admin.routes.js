@@ -710,6 +710,15 @@ async function adminRoutes(fastify, options) {
       const result = await query(sql, params);
       const rows = result.rows || [];
 
+      const walletSumRes = await query(`
+        SELECT
+          COALESCE(SUM(wallet_balance), 0) AS total_customer_wallet_balance,
+          COUNT(*) FILTER (WHERE COALESCE(wallet_balance, 0) > 0)::int AS wallet_holders_count
+        FROM users
+      `).catch(() => ({ rows: [{ total_customer_wallet_balance: 0, wallet_holders_count: 0 }] }));
+      const totalCustomerWalletBalance = parseFloat(walletSumRes.rows[0]?.total_customer_wallet_balance || 0);
+      const walletHoldersCount = parseInt(walletSumRes.rows[0]?.wallet_holders_count || 0, 10);
+
       // Calculate end-to-end financial aggregations (strictly non-failed, confirmed funds)
       let totalGross = 0;
       let totalCustomerPlatformFees = 0;
@@ -941,6 +950,8 @@ async function adminRoutes(fastify, options) {
           netPlatformEarnings: parseFloat((totalPlatformCut - totalGatewayFees).toFixed(2)),
           totalFailedPaymentsAmount: parseFloat(totalFailedPaymentsAmount.toFixed(2)),
           totalFailedPaymentsCount: totalFailedPaymentsCount,
+          totalCustomerWalletBalance: parseFloat(totalCustomerWalletBalance.toFixed(2)),
+          walletHoldersCount,
           totalTransactions: confirmedOrdersCount,
           completedOrders: completedCount
         },
