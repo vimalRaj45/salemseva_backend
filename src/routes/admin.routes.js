@@ -1,5 +1,6 @@
 const { query } = require('../db/db');
 const pushService = require('../services/pushNotification.service');
+const jwtService = require('../services/jwt.service');
 const {
   getPlatformCommissionPercent,
   calculateCommissionSplit,
@@ -10,6 +11,20 @@ const {
 } = require('../services/commission.service');
 
 async function adminRoutes(fastify, options) {
+  // Enforce Admin/Ops Manager JWT authentication on all /admin/* endpoints
+  fastify.addHook('preHandler', async (req, reply) => {
+    await jwtService.authenticateUser(req, reply);
+    if (reply.sent) return;
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'ops_manager') {
+      return reply.status(403).send({
+        success: false,
+        error: 'Forbidden: Administrator role required.',
+        code: 'ROLE_FORBIDDEN'
+      });
+    }
+  });
+
   // 1. Central Ops Dashboard Overview
   fastify.get('/admin/overview', async (req, reply) => {
     try {

@@ -57,16 +57,16 @@ fastify.register(require('@fastify/rate-limit'), {
       return true;
     }
 
-    // 3. Exempt authenticated admin or technician requests based on role headers
-    const headers = req.headers || {};
-    const roleHeader = String(headers['x-user-role'] || headers['x-role'] || '').toLowerCase();
-    if (
-      headers['x-admin-token'] ||
-      roleHeader === 'admin' ||
-      roleHeader === 'technician'
-    ) {
-      return true;
-    }
+    // 3. Exempt authenticated admin or technician requests based on verified JWT
+    try {
+      const jwtService = require('./services/jwt.service');
+      const token = jwtService.extractToken(req);
+      const decoded = token ? jwtService.verifyToken(token) : null;
+      const verifiedRole = String(decoded?.role || '').toLowerCase();
+      if (verifiedRole === 'admin' || verifiedRole === 'ops_manager' || verifiedRole === 'technician') {
+        return true;
+      }
+    } catch (_) {}
 
     // 4. Exempt background system health checks and sync telemetry
     if (url === '/health' || url.startsWith('/health')) {
@@ -154,8 +154,8 @@ fastify.addHook('onSend', async (req, reply, payload) => {
     if ('message' in body && typeof body.message === 'string') body.message = GENERIC_500;
     body.requestId = String(req.id);
 
-    // In development or when explicitly requested with x-debug, provide exact error detail
-    const isDev = process.env.NODE_ENV !== 'production' || req.headers['x-debug'] === '1';
+    // In development only, provide exact error detail (never allow x-debug header bypass in production)
+    const isDev = process.env.NODE_ENV !== 'production';
     if (isDev && originalError) {
       body.detail = typeof originalError === 'object' ? (originalError.message || JSON.stringify(originalError)) : String(originalError);
       body.route = pattern || req.url;
@@ -215,7 +215,7 @@ fastify.get('/health', async (request, reply) => {
 
 // Boot-time configuration check. Missing production secrets should surface at deploy time,
 // not on the first customer request.
-const REQUIRED_IN_PRODUCTION = ['DATABASE_URL', 'ADMIN_PASSWORD', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET'];
+const REQUIRED_IN_PRODUCTION = ['DATABASE_URL', 'ADMIN_PASSWORD', 'JWT_SECRET', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET'];
 const missingConfig = REQUIRED_IN_PRODUCTION.filter(key => !process.env[key]);
 if (process.env.NODE_ENV === 'production' && missingConfig.length) {
   console.error('[startup] Missing required configuration: ' + missingConfig.join(', '));

@@ -1,5 +1,6 @@
 const { query } = require('../db/db');
 const { runMistralChat } = require('../services/cloudflare_ai.service');
+const jwtService = require('../services/jwt.service');
 
 const SALEM_LOCALITIES = [
   'Fairlands', 'Hasthampatti', 'Suramangalam', 'Ammapet',
@@ -14,6 +15,20 @@ function sanitizeInput(str = '') {
 }
 
 async function ragRoutes(fastify, options) {
+  // Enforce Admin/Ops Manager JWT authentication on all /rag/* and /admin/rag/* endpoints
+  fastify.addHook('preHandler', async (req, reply) => {
+    await jwtService.authenticateUser(req, reply);
+    if (reply.sent) return;
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'ops_manager') {
+      return reply.status(403).send({
+        success: false,
+        error: 'Forbidden: Administrator role required.',
+        code: 'ROLE_FORBIDDEN'
+      });
+    }
+  });
+
   // POST /admin/rag/query - Intelligent schema RAG retrieval for operations copilot
   fastify.post('/admin/rag/query', async (req, reply) => {
     try {
