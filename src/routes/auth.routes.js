@@ -45,7 +45,7 @@ function getAllowedTurnstileHostnames() {
 
 async function verifyTurnstileToken(req, { expectedAction } = {}) {
   const token = String(req.body?.['cf-turnstile-response'] || req.body?.turnstileToken || '').trim();
-  const clientPlatform = String(req.headers['x-shazuone-platform'] || '').toLowerCase();
+  const clientPlatform = String(req.headers['x-shazuone-platform'] || req.body?.clientPlatform || '').toLowerCase();
   if (clientPlatform === 'android-app' && token === 'native-app') {
     return { ok: true, skippedForNativeApp: true };
   }
