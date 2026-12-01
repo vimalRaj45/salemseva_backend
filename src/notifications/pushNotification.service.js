@@ -100,9 +100,11 @@ class PushNotificationService {
         android: {
           priority: 'high',
           notification: {
-            sound: 'default',
+            sound: (payload.role === 'technician' || payload.type === 'new_job')
+              ? 'new_job_alert'
+              : 'default',
             channelId: (payload.role === 'technician' || payload.type === 'new_job')
-              ? 'shazuone_partner_jobs'
+              ? 'shazuone_partner_jobs_v2'
               : 'shazuone_booking_updates',
             visibility: 'public'
           }
