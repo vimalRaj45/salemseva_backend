@@ -1,4 +1,5 @@
 const { query } = require('../db/db');
+const { runMistralChat } = require('../services/cloudflare_ai.service');
 
 const SALEM_LOCALITIES = [
   'Fairlands', 'Hasthampatti', 'Suramangalam', 'Ammapet',
@@ -333,6 +334,45 @@ async function ragRoutes(fastify, options) {
       return reply.status(500).send({
         success: false,
         error: 'RAG search query execution error.'
+      });
+    }
+  });
+
+  // POST /rag/copilot - Synthesize Admin RAG answer using Cloudflare Workers AI
+  fastify.post('/rag/copilot', async (req, reply) => {
+    try {
+      const { query: queryText = '', ragContext = '', systemPrompt = '' } = req.body || {};
+      if (!String(queryText).trim()) {
+        return reply.status(400).send({ success: false, error: 'Query text is required.' });
+      }
+
+      const messages = [
+        ...(systemPrompt ? [{ role: 'system', content: String(systemPrompt) }] : []),
+        {
+          role: 'user',
+          content: `Operations Question: "${String(queryText).trim()}"\n\nDatabase Retrieved Data (RAG Context):\n${ragContext || 'No records matched.'}`
+        }
+      ];
+
+      const aiRes = await runMistralChat({ messages, maxTokens: 512, temperature: 0.2 });
+      if (!aiRes.success) {
+        return reply.status(aiRes.creditExhausted ? 429 : 502).send({
+          success: false,
+          creditExhausted: Boolean(aiRes.creditExhausted),
+          error: aiRes.error || 'Cloudflare AI request failed'
+        });
+      }
+
+      return {
+        success: true,
+        provider: 'cloudflare',
+        response: aiRes.response
+      };
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({
+        success: false,
+        error: 'Cloudflare AI copilot error.'
       });
     }
   });
