@@ -549,28 +549,34 @@ async function bookingsRoutes(fastify, options) {
         fastify.log.warn('Admin Telegram notification note: ' + e.message);
       });
 
-      // Dispatch high-priority background push to assigned technician (only if payment is confirmed or zero-fee)
-      if (assignedTechId && initialStatus !== 'created') {
-        try {
-          const tRes = await query('SELECT phone, full_name FROM technicians WHERE id = $1', [assignedTechId]);
-          if (tRes.rows.length > 0) {
-            pushService.sendPushToPhone({
-              phone: tRes.rows[0].phone,
-              role: 'technician',
-              payload: {
-                title: `New Service Assigned: ${serviceId ? serviceId.toUpperCase() : 'Home Service'}`,
-                body: `New booking #${bookingId} in ${locality || 'Salem'}. Inspection fee: ₹${visitFee}. Tap to review.`,
-                tag: `job-${bookingId}`,
-                type: 'new_job',
-                bookingId: bookingId,
+      // Dispatch high-priority background push to assigned technician OR all eligible online technicians for this service+location
+      if (initialStatus !== 'created') {
+        if (assignedTechId) {
+          try {
+            const tRes = await query('SELECT phone, full_name FROM technicians WHERE id = $1', [assignedTechId]);
+            if (tRes.rows.length > 0) {
+              pushService.sendPushToPhone({
+                phone: tRes.rows[0].phone,
                 role: 'technician',
-                url: '/partner'
-              },
-              options: { urgency: 'high', TTL: 1800 }
-            }).catch(e => console.warn('New booking tech push note:', e.message));
+                payload: {
+                  title: 'New Work Available — Tap to Pick',
+                  body: `${serviceId ? serviceId.toUpperCase() : 'Home Service'} in ${locality || 'Salem'} • Tap to accept`,
+                  tag: `job-${bookingId}`,
+                  type: 'new_job',
+                  bookingId: bookingId,
+                  role: 'technician',
+                  url: '/partner'
+                },
+                options: { urgency: 'high', TTL: 1800 }
+              }).catch(e => console.warn('New booking tech push note:', e.message));
+            }
+          } catch (pushErr) {
+            console.warn('Booking tech push err:', pushErr);
           }
-        } catch (pushErr) {
-          console.warn('Booking tech push err:', pushErr);
+        } else {
+          pushService.notifyEligibleTechniciansForJob(result.rows[0]).catch((e) => {
+            console.warn('Eligible tech pool push note:', e.message);
+          });
         }
       }
 

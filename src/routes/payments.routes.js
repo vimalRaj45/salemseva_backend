@@ -446,6 +446,13 @@ async function paymentsRoutes(fastify, options) {
             WHERE id = $2 AND status IN ('created', 'accepted', 'matching', 'quote_presented')
           `, [nextStatus, bookingId, parsedAmount]);
 
+          if (nextStatus === 'matching') {
+            const pushService = require('../services/pushNotification.service');
+            pushService.notifyEligibleTechniciansForJob(currentB).catch((e) => {
+              fastify.log.warn('Eligible tech pool push note: ' + e.message);
+            });
+          }
+
           const quoteSub = parseFloat(currentB.quote_subtotal) || parsedAmount;
           const actualAdvance = parseFloat(currentB.advance_amount_paid ?? (Math.max(0, parseFloat(currentB.visit_fee || 99) - parseFloat(currentB.coupon_discount || 0))));
           const settings = await getLiveFeeSettings();
@@ -1099,26 +1106,30 @@ async function paymentsRoutes(fastify, options) {
           WHERE id = $3 AND status IN ('created', 'matching');
         `, [nextBookingStatus, parsedAmount, bookingId]);
 
-        // If booking had an assigned technician and was waiting for advance payment, dispatch high-priority push now
-        if (booking.technician_id && booking.status === 'created') {
+        // Dispatch high-priority push after advance payment confirmation
+        if (booking.status === 'created') {
           try {
             const pushService = require('../services/pushNotification.service');
-            const tRes = await query('SELECT phone, full_name FROM technicians WHERE id = $1', [booking.technician_id]);
-            if (tRes.rows.length > 0) {
-              pushService.sendPushToPhone({
-                phone: tRes.rows[0].phone,
-                role: 'technician',
-                payload: {
-                  title: `New Service Assigned: ${booking.service_id ? booking.service_id.toUpperCase() : 'Home Service'}`,
-                  body: `Customer paid advance inspection fee for #${bookingId} in ${booking.locality || 'Salem'}. Tap to review.`,
-                  tag: `job-${bookingId}`,
-                  type: 'new_job',
-                  bookingId: bookingId,
+            if (booking.technician_id) {
+              const tRes = await query('SELECT phone, full_name FROM technicians WHERE id = $1', [booking.technician_id]);
+              if (tRes.rows.length > 0) {
+                pushService.sendPushToPhone({
+                  phone: tRes.rows[0].phone,
                   role: 'technician',
-                  url: '/partner'
-                },
-                options: { urgency: 'high', TTL: 1800 }
-              }).catch(e => fastify.log.warn('Paid booking tech push note: ' + e.message));
+                  payload: {
+                    title: 'New Work Available — Tap to Pick',
+                    body: `Advance paid for #${bookingId} in ${booking.locality || 'Salem'} • Tap to accept`,
+                    tag: `job-${bookingId}`,
+                    type: 'new_job',
+                    bookingId: bookingId,
+                    role: 'technician',
+                    url: '/partner'
+                  },
+                  options: { urgency: 'high', TTL: 1800 }
+                }).catch(e => fastify.log.warn('Paid booking tech push note: ' + e.message));
+              }
+            } else if (nextBookingStatus === 'matching') {
+              pushService.notifyEligibleTechniciansForJob(booking).catch(e => fastify.log.warn('Eligible tech pool push note: ' + e.message));
             }
           } catch (pErr) {
             fastify.log.warn('Push dispatch error on paid QR: ' + pErr.message);

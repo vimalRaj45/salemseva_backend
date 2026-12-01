@@ -137,23 +137,61 @@ async function notificationsRoutes(fastify, options) {
     }
   });
 
-  // 4. Test Push Notification
-  fastify.post('/notifications/test-push', async (req, reply) => {
+  // 4. Notification Registration Status (Customer & Technician)
+  fastify.get('/notifications/status', async (req, reply) => {
     try {
-      const { phone, role = 'customer', title, body } = req.body || {};
+      const { phone = '', role = 'customer' } = req.query || {};
+      const status = await pushService.getSubscriptionStatus({ phone, role });
+      return { success: true, ...status };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  // 5. Test Push Notification (supports optional delaySeconds for app-closed verification)
+  const handleTestPush = async (req, reply) => {
+    try {
+      const { phone, role = 'customer', title, body, delaySeconds = 0 } = req.body || {};
       if (!phone) {
         return reply.status(400).send({ success: false, error: 'Phone number is required' });
       }
 
+      const safeDelay = Math.min(15, Math.max(0, parseInt(delaySeconds, 10) || 0));
+      const normalizedRole = String(role || 'customer').toLowerCase() === 'technician' ? 'technician' : 'customer';
+      const testPayload = {
+        title: title || (normalizedRole === 'technician' ? 'New Work Alert Test — Shazu One' : 'Booking Alert Test — Shazu One'),
+        body: body || (normalizedRole === 'technician'
+          ? 'Your device is ready to receive new job alerts even when the app is closed.'
+          : 'Your device is ready to receive live technician arrival & booking updates.'),
+        tag: `test-${normalizedRole}-${Date.now()}`,
+        type: normalizedRole === 'technician' ? 'new_job' : 'info',
+        role: normalizedRole,
+        url: normalizedRole === 'technician' ? '/partner' : '/notifications'
+      };
+
+      if (safeDelay > 0) {
+        setTimeout(() => {
+          pushService.sendPushToPhone({
+            phone,
+            role: normalizedRole,
+            payload: testPayload,
+            options: { urgency: 'high', TTL: 1800 }
+          }).catch(() => {});
+        }, safeDelay * 1000);
+
+        return {
+          success: true,
+          scheduled: true,
+          delaySeconds: safeDelay,
+          message: `Test notification scheduled in ${safeDelay} seconds. Close or minimize the app now.`
+        };
+      }
+
       const results = await pushService.sendPushToPhone({
         phone,
-        role,
-        payload: {
-          title: title || 'Test Notification',
-          body: body || 'Background push notifications are working properly.',
-          tag: `test-${Date.now()}`,
-          type: 'info'
-        }
+        role: normalizedRole,
+        payload: testPayload,
+        options: { urgency: 'high', TTL: 1800 }
       });
 
       return {
@@ -164,7 +202,10 @@ async function notificationsRoutes(fastify, options) {
     } catch (err) {
       return reply.status(500).send({ success: false, error: err.message });
     }
-  });
+  };
+
+  fastify.post('/notifications/test', handleTestPush);
+  fastify.post('/notifications/test-push', handleTestPush);
 }
 
 module.exports = notificationsRoutes;

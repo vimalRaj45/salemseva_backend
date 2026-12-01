@@ -100,7 +100,11 @@ class PushNotificationService {
         android: {
           priority: 'high',
           notification: {
-            sound: 'default'
+            sound: 'default',
+            channelId: (payload.role === 'technician' || payload.type === 'new_job')
+              ? 'shazuone_partner_jobs'
+              : 'shazuone_booking_updates',
+            visibility: 'public'
           }
         },
         webpush: {
@@ -492,6 +496,103 @@ class PushNotificationService {
       console.warn('Error broadcasting push to role:', e.message);
       return [];
     }
+  }
+  // 7. Notify all eligible online technicians offering this service in this location
+  async notifyEligibleTechniciansForJob(booking) {
+    if (!booking || !booking.id) return [];
+    const trade = String(booking.service_id || 'ac').trim().toLowerCase();
+    const locality = String(booking.locality || '').trim().toLowerCase();
+
+    try {
+      const res = await query(
+        `SELECT id, phone, full_name, trade, secondary_trades, locality, assigned_localities
+         FROM technicians
+         WHERE COALESCE(is_approved, TRUE) = TRUE
+           AND COALESCE(is_blocked, FALSE) = FALSE
+           AND COALESCE(is_online, FALSE) = TRUE
+           AND (
+             LOWER(COALESCE(trade, '')) = $1
+             OR $1 = ANY(
+               SELECT LOWER(TRIM(x)) FROM unnest(COALESCE(secondary_trades, ARRAY[]::text[])) AS x
+             )
+           )`,
+        [trade]
+      );
+
+      const allEligible = res.rows || [];
+      if (allEligible.length === 0) return [];
+
+      // Prefer technicians whose locality or assigned_localities match booking.locality; fallback to all in trade
+      const locationMatches = locality
+        ? allEligible.filter((t) => {
+            const techLoc = String(t.locality || '').toLowerCase();
+            const assigned = Array.isArray(t.assigned_localities)
+              ? t.assigned_localities.map((l) => String(l || '').toLowerCase())
+              : [];
+            return (
+              (techLoc && (techLoc.includes(locality) || locality.includes(techLoc))) ||
+              assigned.some((l) => l && (l.includes(locality) || locality.includes(l)))
+            );
+          })
+        : allEligible;
+
+      const targets = locationMatches.length > 0 ? locationMatches : allEligible;
+      const serviceLabel = trade.toUpperCase();
+      const locLabel = booking.locality || 'Salem';
+
+      const sends = targets.map((tech) =>
+        this.sendPushToPhone({
+          phone: tech.phone,
+          role: 'technician',
+          payload: {
+            title: 'New Work Available — Tap to Pick',
+            body: `${serviceLabel} in ${locLabel} • Tap to accept this job`,
+            tag: `job-${booking.id}`,
+            type: 'new_job',
+            bookingId: booking.id,
+            role: 'technician',
+            url: '/partner'
+          },
+          options: { urgency: 'high', TTL: 1800 }
+        }).catch(() => [])
+      );
+
+      return await Promise.all(sends);
+    } catch (e) {
+      console.warn('notifyEligibleTechniciansForJob note:', e.message);
+      return [];
+    }
+  }
+
+  // 8. Get registered FCM + Web Push status for a phone & role
+  async getSubscriptionStatus({ phone = '', role = 'customer' }) {
+    const normalizedPhone = cleanPhone(phone);
+    const normalizedRole = String(role || 'customer').toLowerCase();
+    if (!normalizedPhone) {
+      return { phone: '', role: normalizedRole, fcmTokenCount: 0, webPushCount: 0, isRegistered: false };
+    }
+
+    await this.ensureFcmTable();
+    const [fcmRes, webRes] = await Promise.all([
+      query(
+        `SELECT COUNT(*)::int AS cnt FROM fcm_tokens WHERE user_phone = $1 AND user_role = $2`,
+        [normalizedPhone, normalizedRole]
+      ).catch(() => ({ rows: [{ cnt: 0 }] })),
+      query(
+        `SELECT COUNT(*)::int AS cnt FROM push_subscriptions WHERE user_phone = $1 AND user_role = $2`,
+        [normalizedPhone, normalizedRole]
+      ).catch(() => ({ rows: [{ cnt: 0 }] }))
+    ]);
+
+    const fcmTokenCount = parseInt(fcmRes.rows?.[0]?.cnt || 0, 10);
+    const webPushCount = parseInt(webRes.rows?.[0]?.cnt || 0, 10);
+    return {
+      phone: normalizedPhone,
+      role: normalizedRole,
+      fcmTokenCount,
+      webPushCount,
+      isRegistered: fcmTokenCount > 0 || webPushCount > 0
+    };
   }
 }
 
