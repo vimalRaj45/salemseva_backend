@@ -559,6 +559,114 @@ async function servicesRoutes(fastify, options) {
       return reply.status(500).send({ success: false, error: err.message });
     }
   });
+
+  // POST /location/resolve-gmaps-link - Resolve Google Maps short links (maps.app.goo.gl / goo.gl) to exact lat/lng
+  fastify.post('/location/resolve-gmaps-link', async (req, reply) => {
+    try {
+      const rawUrl = String(req.body?.url || '').trim();
+      if (!rawUrl) {
+        return reply.status(400).send({ success: false, error: 'URL is required' });
+      }
+
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        return reply.status(400).send({ success: false, error: 'Invalid URL format' });
+      }
+
+      const allowedHosts = new Set([
+        'maps.app.goo.gl',
+        'goo.gl',
+        'maps.google.com',
+        'www.google.com',
+        'google.com',
+        'maps.google.co.in',
+        'www.google.co.in'
+      ]);
+      if (!['http:', 'https:'].includes(parsedUrl.protocol) || !allowedHosts.has(parsedUrl.hostname.toLowerCase())) {
+        return reply.status(400).send({ success: false, error: 'Only Google Maps links are supported.' });
+      }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(parsedUrl.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      clearTimeout(timeout);
+
+      const finalUrl = res.url || parsedUrl.toString();
+      const patterns = [
+        /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/,
+        /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+        /[?&](?:q|query|ll|center)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/
+      ];
+
+      for (const re of patterns) {
+        const m = finalUrl.match(re);
+        if (m) {
+          const lat = parseFloat(m[1]);
+          const lng = parseFloat(m[2]);
+          if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+            return { success: true, lat, lng, resolvedUrl: finalUrl };
+          }
+        }
+      }
+
+      return reply.status(422).send({
+        success: false,
+        error: 'Could not extract coordinates from that Google Maps link.'
+      });
+    } catch (err) {
+      fastify.log.warn('Google Maps link resolve note: ' + err.message);
+      return reply.status(500).send({ success: false, error: 'Failed to resolve Google Maps link.' });
+    }
+  });
+
+  // POST /location/reverse-geocode - Uses Google Maps Geocoding API when GOOGLE_MAPS_API_KEY is configured
+  fastify.post('/location/reverse-geocode', async (req, reply) => {
+    const apiKey = process.env.GOOGLE_MAPS_API_KEY || '';
+    const lat = parseFloat(req.body?.lat);
+    const lng = parseFloat(req.body?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return reply.status(400).send({ success: false, error: 'Valid lat and lng are required.' });
+    }
+    if (!apiKey) {
+      return { success: false, fallback: true };
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const geoRes = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?latlng=${encodeURIComponent(lat)},${encodeURIComponent(lng)}&key=${encodeURIComponent(apiKey)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeout);
+      const data = await geoRes.json();
+      if (data.status === 'OK' && Array.isArray(data.results) && data.results.length > 0) {
+        const top = data.results[0];
+        const comps = top.address_components || [];
+        const getComp = (type) => comps.find(c => c.types?.includes(type))?.long_name || '';
+        return {
+          success: true,
+          fullAddress: top.formatted_address || '',
+          pincode: getComp('postal_code'),
+          city: getComp('locality') || getComp('administrative_area_level_2') || '',
+          district: getComp('administrative_area_level_2') || '',
+          suburb: getComp('sublocality_level_1') || getComp('sublocality') || getComp('route') || '',
+          state: getComp('administrative_area_level_1') || 'Tamil Nadu'
+        };
+      }
+      return { success: false, fallback: true };
+    } catch (err) {
+      fastify.log.warn('Google reverse-geocode note: ' + err.message);
+      return { success: false, fallback: true };
+    }
+  });
 }
 
 module.exports = servicesRoutes;
