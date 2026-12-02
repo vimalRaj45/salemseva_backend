@@ -725,14 +725,29 @@ async function adminRoutes(fastify, options) {
       const result = await query(sql, params);
       const rows = result.rows || [];
 
-      const walletSumRes = await query(`
-        SELECT
-          COALESCE(SUM(wallet_balance), 0) AS total_customer_wallet_balance,
-          COUNT(*) FILTER (WHERE COALESCE(wallet_balance, 0) > 0)::int AS wallet_holders_count
-        FROM users
-      `).catch(() => ({ rows: [{ total_customer_wallet_balance: 0, wallet_holders_count: 0 }] }));
+      const [walletSumRes, walletHoldersRes] = await Promise.all([
+        query(`
+          SELECT
+            COALESCE(SUM(wallet_balance), 0) AS total_customer_wallet_balance,
+            COUNT(*) FILTER (WHERE COALESCE(wallet_balance, 0) > 0)::int AS wallet_holders_count
+          FROM users
+        `).catch(() => ({ rows: [{ total_customer_wallet_balance: 0, wallet_holders_count: 0 }] })),
+        query(`
+          SELECT id, full_name, phone, COALESCE(wallet_balance, 0)::numeric(10,2) AS wallet_balance
+          FROM users
+          WHERE COALESCE(wallet_balance, 0) > 0
+          ORDER BY wallet_balance DESC, updated_at DESC
+          LIMIT 100
+        `).catch(() => ({ rows: [] }))
+      ]);
       const totalCustomerWalletBalance = parseFloat(walletSumRes.rows[0]?.total_customer_wallet_balance || 0);
       const walletHoldersCount = parseInt(walletSumRes.rows[0]?.wallet_holders_count || 0, 10);
+      const walletHolders = (walletHoldersRes.rows || []).map(w => ({
+        id: w.id,
+        fullName: w.full_name || 'Customer',
+        phone: w.phone || '',
+        walletBalance: parseFloat(w.wallet_balance || 0)
+      }));
 
       // Calculate end-to-end financial aggregations (strictly non-failed, confirmed funds)
       let totalGross = 0;
@@ -967,6 +982,7 @@ async function adminRoutes(fastify, options) {
           totalFailedPaymentsCount: totalFailedPaymentsCount,
           totalCustomerWalletBalance: parseFloat(totalCustomerWalletBalance.toFixed(2)),
           walletHoldersCount,
+          walletHolders,
           totalTransactions: confirmedOrdersCount,
           completedOrders: completedCount
         },
