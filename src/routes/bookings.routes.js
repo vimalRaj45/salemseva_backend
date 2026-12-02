@@ -2158,15 +2158,17 @@ async function bookingsRoutes(fastify, options) {
         };
       }
 
-      const originalAmount = parseFloat(
-        booking.advance_amount_paid !== null && booking.advance_amount_paid !== undefined
-          ? booking.advance_amount_paid
-          : (booking.final_amount || booking.visit_fee || 99.00)
-      );
+      const cashPaid = parseFloat(booking.advance_amount_paid || 0);
+      const walletPaid = parseFloat(booking.advance_wallet_deduction || 0);
+      const originalAmount = (cashPaid + walletPaid) > 0
+        ? parseFloat((cashPaid + walletPaid).toFixed(2))
+        : parseFloat(booking.final_amount || booking.visit_fee || 99.00);
       const cancelReasonText = reason || 'Customer requested cancellation';
       const cancelDetailsText = reasonDetails || '';
 
-      const isWalletChoice = refundMethod === 'wallet';
+      // Wallet-paid bookings always refund 100% back to the customer's wallet
+      const isWalletOnlyPayment = walletPaid > 0 && cashPaid <= 0;
+      const isWalletChoice = isWalletOnlyPayment || refundMethod === 'wallet';
       let platformFeeDeduction = 0.00;
       let gatewayChargeDeduction = 0.00;
       let refundAmount = originalAmount;
