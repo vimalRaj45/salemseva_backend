@@ -52,6 +52,9 @@ async function verifyTurnstileToken(req, { expectedAction } = {}) {
 
   const secret = (process.env.TURNSTILE_SECRET || process.env.CLOUDFLARE_TURNSTILE_SECRET || '').trim();
   if (!secret) {
+    if (process.env.NODE_ENV !== 'production') {
+      return { ok: true, skippedInDevWithoutSecret: true };
+    }
     return { ok: false, status: 503, error: 'Turnstile verification secret is not configured on server.' };
   }
 
