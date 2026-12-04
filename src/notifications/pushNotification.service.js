@@ -104,7 +104,7 @@ class PushNotificationService {
               ? 'new_job_alert'
               : 'default',
             channelId: (payload.role === 'technician' || payload.type === 'new_job')
-              ? 'shazuone_partner_jobs_v2'
+              ? 'shazuone_partner_jobs_v3'
               : 'shazuone_booking_updates',
             visibility: 'public'
           }
